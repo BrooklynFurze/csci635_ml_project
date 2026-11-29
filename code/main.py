@@ -5,14 +5,11 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.dummy import DummyClassifier
 from evaluation import compare_methods
 from sklearn.feature_extraction.text import TfidfVectorizer,ENGLISH_STOP_WORDS,CountVectorizer
+from multiprocessing import Pool
 
 import nltk
 from nltk.tokenize import word_tokenize
 from nltk.stem import WordNetLemmatizer
-nltk.download('punkt_tab')      
-nltk.download('wordnet')    
-nltk.download('omw-1.4') 
-nltk.download('averaged_perceptron_tagger_eng') 
 
 
 df = pd.DataFrame()
@@ -23,6 +20,10 @@ finalStopwords = list(totalStopwords - negativeStopwords)
 
 
 def preprocessing():
+    nltk.download('punkt_tab')      
+    nltk.download('wordnet')    
+    nltk.download('omw-1.4') 
+    nltk.download('averaged_perceptron_tagger_eng') 
     sampled_data_path = Path(__file__).resolve().parent.parent / "data" / "steam_reviews_sampled.csv"
     df = pd.read_csv(sampled_data_path)
     # clean the dataset
@@ -41,7 +42,8 @@ def preprocessing():
     X,
     y,
     test_size=0.2,
-    random_state=42,)
+    random_state=42,
+    stratify=y)
     
     print("Training samples:", len(X_train))
     print("Testing samples:", len(X_test))
@@ -64,38 +66,55 @@ def tf_idf(X_train,X_test):
 
 # Lemmatization converts words into their base form (e.g. running and ran both become run, dogs becomes dog, etc)
 # This will test to see if TF IDF or Bag Of Words affectiveness are impacted by lemmatization
-def lemmatization(X_train, x_test): 
+def lemmatize_review(review):
+    lemmatizer = WordNetLemmatizer()
+    tokens = word_tokenize(review)
+    tagged_words = nltk.pos_tag(tokens)
+    
+    lemmatized_words = [
+        lemmatizer.lemmatize(word, get_wordnet_pos(tag))
+        for word, tag in tagged_words
+    ]
+    return " ".join(lemmatized_words)
+
+def lemmatization(X_train, x_test, core = 6): 
     X_train_copy = X_train.copy()
     x_test_copy = x_test.copy()
-
-    lemmatizer = WordNetLemmatizer()
     
-    for i, text in enumerate(X_train_copy):
-        tokens = word_tokenize(text)
-        tagged_words = nltk.pos_tag(tokens)
-        lemmatized_words = [
-            lemmatizer.lemmatize(word, get_wordnet_pos(tag))
-            for word, tag in tagged_words
-        ]
-        X_train_copy.iloc[i] = " ".join(lemmatized_words)
+    # use multiprocessing to speed up lemmatization process
+    # https://stackoverflow.com/questions/38019823/faster-lemmatization-techniques-in-python
+    with Pool(processes=core) as p:
+        X_train_copy = p.map(lemmatize_review,X_train_copy.tolist())
+        x_test_copy = p.map(lemmatize_review,x_test_copy.tolist())
 
-    for i, text in enumerate(x_test_copy):
-        tokens = word_tokenize(text)
-        tagged_words = nltk.pos_tag(tokens)
+    # lemmatizer = WordNetLemmatizer()
+    
+    # for i, text in enumerate(X_train_copy):
+    #     tokens = word_tokenize(text)
+    #     tagged_words = nltk.pos_tag(tokens)
+    #     lemmatized_words = [
+    #         lemmatizer.lemmatize(word, get_wordnet_pos(tag))
+    #         for word, tag in tagged_words
+    #     ]
+    #     X_train_copy.iloc[i] = " ".join(lemmatized_words)
 
-        lemmatized_words = [
-            lemmatizer.lemmatize(word, get_wordnet_pos(tag))
-            for word, tag in tagged_words
-        ]
+    # for i, text in enumerate(x_test_copy):
+    #     tokens = word_tokenize(text)
+    #     tagged_words = nltk.pos_tag(tokens)
 
-        x_test_copy.iloc[i] = " ".join(lemmatized_words)
+    #     lemmatized_words = [
+    #         lemmatizer.lemmatize(word, get_wordnet_pos(tag))
+    #         for word, tag in tagged_words
+    #     ]
+
+    #     x_test_copy.iloc[i] = " ".join(lemmatized_words)
 
     # to see a sample of how the data looks after lemmatization
     # for text in X_train_copy.head():
     #     print(text)
     #     print()
 
-    return X_train_copy, x_test_copy
+    return pd.Series(X_train_copy, index=X_train.index), pd.Series(x_test_copy, index=x_test.index)
 
 #helper function to deal with determining the parts of speech for lemmatization
 #lets it actually do other parts of speech beyond nouns
@@ -115,7 +134,8 @@ def main():
     X_train,X_test,y_train,y_test = preprocessing()
 
     print("Beginning lemmatization (takes a moment):")
-    x_train_lem, x_test_lem = lemmatization(X_train, X_test)
+    x_train_lem, x_test_lem = lemmatization(X_train, X_test,core=6)
+    print("Lemmatization done!")
     
     # same classifier for every method, so score differences come from the text representation only.
     # class_weight="balanced" because only ~18% of reviews are negative: unweighted, the model rarely

@@ -5,10 +5,12 @@
 # macro F1 is the main metric: it averages the F1 of the positive and negative class equally,
 # so a model only scores well if it actually catches the negative reviews too.
 import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
 from sklearn.base import clone
 from sklearn.model_selection import StratifiedKFold
 from sklearn.metrics import (accuracy_score, balanced_accuracy_score, f1_score, precision_score,
-                             recall_score, roc_auc_score, confusion_matrix)
+                             recall_score, roc_auc_score, confusion_matrix,ConfusionMatrixDisplay)
 
 NEGATIVE, POSITIVE = -1, 1
 
@@ -60,9 +62,11 @@ def compare_methods(methods, y_train, y_test):
     # CV on the training set compares the methods (mean ± std shows whether a gap is bigger than
     # fold-to-fold noise); the held-out test set is only used once per method, for the final numbers
     cv_summary, cv_f1, test_scores, matrices = {}, {}, {}, {}
+    cv_res = {}
     for name, vectorize, model, X_train, X_test in methods:
         print(f"evaluating {name}...")
         cv = cross_validate(vectorize, model, X_train, y_train)
+        cv_res[name] = cv
         cv_summary[name] = cv.mean().map("{:.4f}".format) + " ± " + cv.std().map("{:.4f}".format)
         cv_f1[name] = cv["macro_f1"]
         test_scores[name], matrices[name] = test_evaluate(vectorize, model, X_train, X_test, y_train, y_test)
@@ -71,11 +75,98 @@ def compare_methods(methods, y_train, y_test):
     with pd.option_context("display.width", 200, "display.max_columns", None):
         print("\n=== 5-fold CV on the training set (mean ± std) ===")
         print(pd.DataFrame(cv_summary).T)
+        
+        # plot the summary data
+        metrics = ["accuracy", "balanced_acc", "macro_f1", "neg_precision", "neg_recall", "roc_auc"]
+        means = pd.DataFrame({
+            name: cv[metrics].mean()
+            for name, cv in cv_res.items()
+        })
+        stds = pd.DataFrame({
+            name: cv[metrics].std()
+            for name, cv in cv_res.items()
+        })
+        
+        idx = np.arange(len(means))
+        fig,ax = plt.subplots(3,1,figsize = (13,6),layout='constrained')
+        width = 0.2
+        x = np.arange(len(metrics))
+        prop_cycle = plt.rcParams['axes.prop_cycle']
+        colors = prop_cycle.by_key()['color']
+        for i,name in enumerate(means.columns):
+            offset = (i-4/2) * width
+            b = ax[0].bar(
+                x * 1.25 + offset,
+                means[name].values,
+                width,
+                yerr=stds[name].values,
+                color=colors[i % len(colors)],
+                capsize=4,
+                label=name,               
+                )
+            ax[0].bar_label(b,padding=3,fmt="%.4f",fontsize=7)
+            
+        ax[0].set_ylabel("Score")
+        ax[0].set_xticks(idx * 1.25)
+        ax[0].set_xticklabels(metrics)
+        ax[0].set_title("5-Fold CV Performance (Mean)")
+        ax[0].set_ylim(0, 1)
+        ax[0].legend()
+        
+        
         print("\n=== macro F1 per CV fold (same folds for every method) ===")
         print(pd.DataFrame(cv_f1).round(4))
+        x_folds = np.arange(5)
+        for i,name in enumerate(means.columns):
+            offset = (i-4/2) * width
+            b = ax[1].bar(
+                x_folds * 1.25 + offset,
+                cv_f1[name],
+                width,
+                color=colors[i % len(colors)],
+                capsize=4,
+                label=name,    
+            )
+            ax[1].bar_label(b,padding=3,fmt="%.4f",fontsize=7)
+            
+        ax[1].set_ylabel("Macro F1")
+        ax[1].set_xticks(x_folds * 1.25)
+        ax[1].set_xticklabels([i + 1 for i in x_folds])
+        ax[1].set_title("macro F1 per CV fold (same folds for every method)")
+        ax[1].set_ylim(0, 1)
+        ax[1].legend()
+        
         print("\n=== held-out test set ===")
         print(test_table.round(4))
-    for name, cm in matrices.items():
+        x_heldout = np.arange(6)
+        for i,name in enumerate(test_table.index):
+            offset = (i-4/2) * width
+            b = ax[2].bar(
+                x_heldout * 1.25 + offset,
+                test_table.loc[name,metrics],
+                width,
+                color=colors[i % len(colors)],
+                capsize=4,
+                label=name,    
+            )
+            ax[2].bar_label(b,padding=3,fmt="%.4f",fontsize=7)
+        ax[2].set_ylabel("Score")
+        ax[2].set_xticks(x_heldout * 1.25)
+        ax[2].set_xticklabels(metrics)
+        ax[2].set_title("held-out test set")
+        ax[2].set_ylim(0, 1)
+        ax[2].legend()
+    fig.align_ylabels(ax)
+    plt.show()
+    
+    fig,ax = plt.subplots(2,3,figsize = (13,6),layout='constrained')
+    ax = ax.flatten()
+    for i,(name, cm) in enumerate(matrices.items()):
         print(f"\nconfusion matrix on test set: {name}")
         print(pd.DataFrame(cm, index=["true neg", "true pos"], columns=["pred neg", "pred pos"]))
+        disp = ConfusionMatrixDisplay(confusion_matrix=cm, display_labels=["Negative", "Positive"])
+        disp.plot(ax=ax[i],cmap="Blues")
+        ax[i].set_title(name)
+    ax[5].set_visible(False)
+    plt.show()
     return test_table
